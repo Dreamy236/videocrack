@@ -15,7 +15,8 @@
       <div class="logo">短</div>
       <div>
         <h1>短视频链接采集台</h1>
-        <div class="sub">Bilibili · 抖音 · 快手 · 微博 · 小红书 · YouTube · Cookie 全生命周期 · yt-dlp 分轨下载</div>
+        <div class="sub">仅作个人网站测试 · 除bilibili与yt外需要cookie，未作账户隔离，注意个人信息 <a href="https://github.com/Dreamy236/videocrack">项目代码</a></div>
+        <div class="sub">未作移动端页面适配 </div>
       </div>
     </div>
     <button class="theme-btn" id="themeBtn" title="切换主题">🌗 跟随系统</button>
@@ -43,9 +44,9 @@
                placeholder="B站 UP名/UID；YT @handle；抖音 短链/主页/抖音号；微博/快手作者名" />
         <div style="font-size:12px;opacity:.72;margin-top:4px;line-height:1.6">
           填此项后，采集结果即为该作者的作品，按名搜索为尽力而为。<b>可与上方关键词同时使用。</b><br/>
-          <b>B站 / YouTube</b> 按 UP主名 / UID / @handle 精确列出其投稿（最稳）；<br/>
+          <b>B站 / YouTube</b> 按 UP主名 / UID / @handle 精确列出其投稿；<br/>
           <b>抖音</b> ：①分享短链（v.douyin.com/…）②主页链接（douyin.com/user/…）③抖音号；<br/>
-          <b>微博 / 快手</b> ：按作者名搜索，需对应平台登录（匿名态会被风控返回空）；<br/>
+          <b>微博</b> ：按作者名搜索，需对应平台登录（匿名态会被风控返回空）；<br/>
           <b>小红书</b> ：建议直接粘贴该平台作者主页链接（yt-dlp 列出）。
         </div>
       </div>
@@ -201,8 +202,8 @@
     <section class="card" style="margin-top:22px">
       <h2>📦 批量下载（列表 / 播放列表）</h2>
       <div style="font-size:12px;opacity:.78;margin:0 0 12px;line-height:1.6">
-        粘贴<b>播放列表链接</b>或<b>多个视频链接</b>（空格 / 换行 / 逗号分隔；也可直接粘贴「链接检索」导出的 links.txt 文本），
-        点「🔎 解析列表」即可获得带封面的可下载清单；支持多选后统一设置格式批量下载。
+        粘贴<b>播放列表链接</b>或<b>多个视频链接</b>（换行 分隔；也可直接粘贴「链接检索」导出的 links.txt 文本），
+        点「🔎 解析列表」即可获得带封面的下载清单；支持多选后统一设置格式下载。
       </div>
       <textarea id="batchUrls" style="min-height:90px" placeholder="https://www.youtube.com/playlist?list=xxxx&#10;https://www.bilibili.com/video/BVxxxx  https://www.douyin.com/video/yyyy&#10;（多链接用空格 / 换行 / 逗号分开）"></textarea>
       <label class="check" title="仅对 B 站生效：粘贴合集 / 收藏夹 / 番剧 / 分P 链接时自动识别并展开为每条视频单独下载；关闭则整播放列表作为一条下载（沿用 yt-dlp 整列下载）。" style="margin-top:10px;display:block">
@@ -372,14 +373,13 @@
                 <span class="browser-hint">点击画面可聚焦输入框 · 输入网址回车跳转</span>
                 <button id="ckShotClose" class="browser-close" title="关闭窗口并停止登录任务">✕</button>
               </div>
-              <div class="browser-tip">⚠ 实时画面预览：本面板是服务器端无头浏览器的实时画面，<b>不能直接拖拽操作</b>。
-                点击画面上的输入框可聚焦，再在下方输入文字回车即可发送（模拟浏览器输入，如手机号/验证码）；
-                也可以用手机 App 扫码完成登录。登录成功后会自动检测并保存 Cookie。</div>
+              <div class="browser-tip">⚠ 画面预览：本面板是服务器端无头浏览器的画面（服务器资源受限方案）<b>不能直接点击、拖拽操作</b>。
+                可以用手机 App 扫码完成登录，抖音需要手机验证不行（本地playwright正常打开可用）。登录成功后会自动检测并保存 Cookie。</div>
               <div class="browser-body">
-                <img id="ckLoginShot" alt="实时浏览器画面（点击可聚焦输入）" />
+                <img id="ckLoginShot" alt="实时浏览器画面" />
               </div>
               <div class="browser-footer">
-                <input id="ckShotInput" placeholder="输入文字（英文/中文均可）后回车，发送到浏览器当前聚焦输入框" />
+                <input id="ckShotInput" placeholder="nothing to do" />
                 <button class="btn mini" id="ckShotSend">发送</button>
                 <button class="btn primary" id="ckCaptureNow">✅ 我已完成登录，现在抓取 Cookie</button>
               </div>
@@ -402,13 +402,12 @@
       <details class="help">
         <summary>不会取 Cookie？点开看 30 秒教程</summary>
         <ol>
-          <li><b>最省事：</b>点「浏览器登录获取」→ 弹出的浏览器里扫码登录 → 自动抓取并保存，登录一次长期复用。</li>
-          <li><b>手动方式：</b>浏览器打开并登录 <code>douyin.com</code> → F12 → Network → 任意请求右键 <code>Copy as cURL</code> → 整段粘贴到左侧框 → 「解析并保存」。</li>
+          <li><b>最省事：</b>点「浏览器登录获取」→ 弹出的浏览器里扫码登录 → 自动抓取并保存，登录一次长期复用。（服务器仅扫码可行）</li>
+          <li><b>手动方式：</b>浏览器打开并登录 <code>douyin.com</code> → F12 → Network → 找到请求头的Cookie → 整段粘贴到左侧框 → 「解析并保存」。</li>
           <li><b>插件方式：</b>装 Cookie-Editor → Export → JSON → 粘贴 → 「解析并保存」。</li>
           <li>保存后会自动生成 <code>cookies/&lt;平台&gt;_cookies.txt</code>，<b>链接检索与 yt-dlp 下载会自动复用同一份</b>，无需重复配置。</li>
-          <li>⚠ Cookie 等同账号凭据，仅存在你本机 <code>cookies/</code> 目录（已自动加 .gitignore），切勿外传。</li>
-          <li>🔑 <b>快手特别注意：</b>快手 Web 搜索接口强制要求请求签名(__NS_sig3)，纯 HTTP 粘贴 Cookie 也会被风控拦截（探活会显示 result=2 / 400002）。关键词搜索请勾选「浏览器搜索」，或改用「分享链接解析」通道最稳。</li>
-          <li>🔗 <b>任意网站：</b>在「🌐 自定义网站」框输入网址 → 点「打开网址并登录」→ 浏览器打开该站，登录后自动抓取并保存（落盘为 custom_&lt;域名&gt;，下载/分享链接解析可自动复用）。</li>
+          <li>⚠ Cookie 等同账号凭据，切勿外传。</li>
+          <li>🔑 <b>快手特别注意：</b>快手 Web 搜索接口强制要求请求签名，纯 HTTP 粘贴 Cookie 也会被风控拦截。（未解决）</li>
         </ol>
       </details>
 
