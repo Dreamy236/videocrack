@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import tempfile
 
 
@@ -279,10 +278,10 @@ def run_one_task(self, task_id, task_key):
         if not media_url:
             _bv = _bili_bvid_of(url)
             if _bv:
-                _mu = bili_api_durl(_bv)
+                _mu = bili_api_durl(_bv, cookie_file=cookie_file)
                 if _mu:
                     media_url = _mu
-                    _m = bili_api_meta(_bv)
+                    _m = bili_api_meta(_bv, cookie_file)
                     if _m:
                         if not meta["title"] and _m["title"]: meta["title"] = _m["title"]
                         if not meta["author"] and _m["author"]: meta["author"] = _m["author"]
@@ -956,6 +955,13 @@ def download_info(body: dict) -> dict:
         return {"ok": False, "error": "请提供视频链接"}
     platform, cookie_file, cookie_label = _pick_cookie(url, (body.get("platform") or "").strip())
 
+    # B 站单视频：先走官方 API，绕开视频页 412（服务器 IP 必踩）
+    if (("bilibili.com" in url) or ("b23.tv" in url) or platform == "bilibili") \
+            and not _bili_playlist_type(url).get("is_playlist"):
+        _br = _bili_info_via_api(url, cookie_file, cookie_label, platform)
+        if _br:
+            return _br
+
     if platform == "xiaohongshu":
         xck = cookie_file or (STORE.netscape_path("xiaohongshu") if STORE.load("xiaohongshu") else "")
         resolved = resolve_xhs_links([url], profile_root=cm.PROFILE_DIR, cookie_file=xck)
@@ -972,6 +978,8 @@ def download_info(body: dict) -> dict:
         }
     cmd, _ = resolve_ytdlp_cmd()
     if not cmd:
+        if ("bilibili.com" in url) or ("b23.tv" in url) or platform == "bilibili":
+            return {"ok": False, "error": _bili_blocked_hint()}
         return {"ok": False, "error": "未检测到 yt-dlp，请先安装：pip install yt-dlp"}
     args = list(cmd) + ["-J", "--no-playlist", "--no-warnings", "--skip-download"]
     ffmpeg_dir = find_ffmpeg()
@@ -988,28 +996,11 @@ def download_info(body: dict) -> dict:
             return {"ok": False, "error": f"yt-dlp 执行失败：{e}"}
     if out.returncode != 0:
 
-        _bvid = _bili_bvid_of(url) if (("bilibili.com" in url) or ("b23.tv" in url) or platform == "bilibili") else None
-        if _bvid:
-            _meta = bili_api_meta(_bvid)
-            if _meta and _meta.get("title"):
-                _fmts = bili_api_formats(_bvid, _meta.get("cid"))
-                if not _fmts:
-                    _fmts = bili_api_formats(_bvid, _meta.get("cid"), force=True)
-                _video = (_fmts or {}).get("video") or []
-                _audio = (_fmts or {}).get("audio") or []
-                return {
-                    "ok": True, "platform": "bilibili", "cookie": cookie_label,
-                    "title": _meta["title"], "duration": _meta["duration"],
-                    "thumbnail": _meta["pic"], "webpage_url": url,
-                    "uploader": _meta["author"], "extractor": "BiliBili",
-                    "ext": "mp4", "video": _video, "audio": _audio, "muxed": [],
-                    "count": len(_video) + len(_audio),
-                    "recommend": {}, "ffmpeg": bool(find_ffmpeg()),
-                    "media_url": "", "media_unavailable": not _video and not _audio,
-                    "note": ("B 站视频信息已通过官方 API 获取（绕开服务器 IP 风控 412），"
-                             "已列出全部音视频轨，可在下方逐轨精选后下载。" if (_video or _audio) else
-                             "已获取视频信息，但直链获取失败，可稍后重试或检查链接。"),
-                }
+        if ("bilibili.com" in url) or ("b23.tv" in url) or platform == "bilibili":
+            _br = _bili_info_via_api(url, cookie_file, cookie_label, platform)
+            if _br:
+                return _br
+            return {"ok": False, "error": _bili_blocked_hint()}
         if _is_douyin_url(url):
             _rv = _resolve_media_via_browser("douyin", url, cookie_file, cm.PROFILE_DIR)
             _mu = (_rv.media_url or "") if _rv else ""
@@ -1167,10 +1158,20 @@ def extract_links_info(urls: list, cookie_file: str | None = None) -> tuple[list
     if not other:
         return items, notes
     cmd, _ = resolve_ytdlp_cmd()
-    if not cmd:
-        return items, notes + ["未检测到 yt-dlp，无法解析其余链接：pip install yt-dlp"]
     ffmpeg_dir = find_ffmpeg()
     for u in other:
+        if not cmd:
+            # 没有 yt-dlp 时 B 站仍可走官方 API，其它平台才真正不可用
+            if ("bilibili.com" in u) or ("b23.tv" in u):
+                _it = _bili_collect_item(u, cookie_file)
+                if _it:
+                    items.append(_it)
+                    notes.append("B 站视频信息已通过官方 API 获取（绕开服务器 IP 风控 412）。")
+                else:
+                    notes.append(_bili_blocked_hint() + " 链接：" + u)
+            else:
+                notes.append(f"未检测到 yt-dlp，无法解析该链接：{u}")
+            continue
         args = list(cmd) + ["-J", "--no-playlist", "--no-warnings", "--skip-download"]
         if ffmpeg_dir:
             args += ["--ffmpeg-location", ffmpeg_dir]
@@ -1245,13 +1246,11 @@ def extract_links_info(urls: list, cookie_file: str | None = None) -> tuple[list
 
 def _ytdlp_info_one(url: str, cookie_file: str | None = None) -> dict | None:
     if ("bilibili.com" in url) or ("b23.tv" in url):
-        _bv = _bili_bvid_of(url)
-        if _bv:
-            _m = bili_api_meta(_bv)
-            if _m and _m.get("title"):
-                return {"title": _m["title"], "author": _m["author"],
-                        "duration": _m["duration"], "likes": _m["likes"],
-                        "views": _m["views"]}
+        _bi = _bili_info_via_api(url, cookie_file or "", "", "bilibili")
+        if _bi and _bi.get("ok"):
+            return {"title": _bi["title"], "author": _bi["uploader"],
+                    "duration": _bi["duration"], "likes": _bi.get("likes") or 0,
+                    "views": _bi.get("views") or 0}
     cmd, _ = resolve_ytdlp_cmd()
     if not cmd:
         return None
@@ -1394,23 +1393,33 @@ def stream_download(self, body: dict) -> None:
             _m0 = bili_api_meta(_bv)
             if _m0:
                 _cid = _m0.get("cid")
-            v_url, a_url = _bili_fmt_url(_bv, _cid, _fmt_id)
+            v_url, a_url = _bili_fmt_url(_bv, _cid, _fmt_id, force=True, cookie_file=cookie_file)
             if v_url:
-                _run_bili_tracks_download(emit, url, v_url, a_url, "bilibili",
-                                          cookie_file, cookie_label, tag="", task_id=task_id,
-                                          title=meta["title"], author=meta["author"],
-                                          likes=likes, views=views, duration=duration,
-                                          cover=meta["cover"], task_key=task_key,
-                                          stop_event=DL_TASKS[task_key]["stop_event"],
-                                          vcodec=vcodec)
-                return
+                _ok = _run_bili_tracks_download(emit, url, v_url, a_url, "bilibili",
+                                                cookie_file, cookie_label, tag="", task_id=task_id,
+                                                title=meta["title"], author=meta["author"],
+                                                likes=likes, views=views, duration=duration,
+                                                cover=meta["cover"], task_key=task_key,
+                                                stop_event=DL_TASKS[task_key]["stop_event"],
+                                                vcodec=vcodec)
+                if _ok:
+                    return
+                _mu2 = bili_api_durl(_bv, cookie_file=cookie_file)
+                if _mu2:
+                    emit("error", {"message": "分轨下载失败（直链可能已过期），已降级为原画直连下载。", "tag": ""})
+                    _run_direct_download(emit, url, _mu2, "bilibili", cookie_file, cookie_label,
+                                         tag="", task_id=task_id, title=meta["title"], author=meta["author"],
+                                         likes=likes, views=views, duration=duration, cover=meta["cover"],
+                                         vcodec=vcodec, task_key=task_key,
+                                         stop_event=DL_TASKS[task_key]["stop_event"])
+                    return
         media_url = (body.get("media_url") or "").strip()
         if not media_url:
             if _bv:
-                _mu = bili_api_durl(_bv)
+                _mu = bili_api_durl(_bv, cookie_file=cookie_file)
                 if _mu:
                     media_url = _mu
-                    _m = bili_api_meta(_bv)
+                    _m = bili_api_meta(_bv, cookie_file)
                     if _m:
                         if not meta["title"] and _m["title"]: meta["title"] = _m["title"]
                         if not meta["author"] and _m["author"]: meta["author"] = _m["author"]
@@ -1874,6 +1883,11 @@ def _run_single_download(emit, url, platform, cookie_file, cookie_label, fmt, co
 
     args = list(cmd) + ["--no-playlist", "--newline", "-P", DOWNLOAD_DIR,
                         "-o", "%(title)s - %(uploader)s.%(ext)s"]
+
+    if platform == "bilibili":
+        # 兜底防线：部分镜像站/自定义域名仍交给 yt-dlp，补齐浏览器指纹降低 412 概率
+        args += ["--add-header", "Referer:https://www.bilibili.com/",
+                 "--user-agent", _BILI_UA]
 
     args += ["--write-thumbnail"]
 
@@ -2477,17 +2491,19 @@ def _run_bili_tracks_download(emit, url, v_url, a_url, platform, cookie_file, co
     """B 站 DASH 分轨下载：视频轨(+音频轨)下载后 ffmpeg 合并，绕开 yt-dlp 412。"""
     if not v_url:
         emit("error", {"message": "缺少视频轨直链。", "tag": tag})
-        return
+        return False
     if task_key:
         if stop_event and stop_event.is_set():
             _dl_set_status(task_key, "stopped")
-            return
+            return False
         _dl_set_status(task_key, "downloading")
     emit("meta", {"title": title or url, "platform": platform, "cookie": cookie_label,
                   "yt_dlp": "-", "ffmpeg": bool(find_ffmpeg()), "format": "DASH分轨",
                   "merge": bool(a_url), "container": "mp4", "tag": tag, "cover": cover or ""})
     _mm = re.search(r"video/(\d+)", url)
-    nid = _mm.group(1) if _mm else platform
+    nid = _mm.group(1) if _mm else ""
+    if not nid:
+        nid = _bili_bvid_of(url) or platform
     title_final = (title or "").strip() or nid
     author_final = (author or "").strip()
     fname = _final_name(title_final, author_final, duration, "mp4")
@@ -2529,10 +2545,10 @@ def _run_bili_tracks_download(emit, url, v_url, a_url, platform, cookie_file, co
             raise RuntimeError("输出文件未生成")
     except Exception as e:
         shutil.rmtree(tmpdir, ignore_errors=True)
-        emit("error", {"message": f"分轨下载失败：{e}", "tag": tag})
+        print(f"[bili-tracks] 分轨下载失败：{e}")
         if task_key:
             _dl_set_status(task_key, "error")
-        return
+        return False
     shutil.rmtree(tmpdir, ignore_errors=True)
     _fname = os.path.basename(out_path)
     cover_file = ""
@@ -2547,6 +2563,12 @@ def _run_bili_tracks_download(emit, url, v_url, a_url, platform, cookie_file, co
     if vcodec and os.path.isfile(out_path):
         out_path = _maybe_transcode(out_path, vcodec, emit, tag)
         _fname = os.path.basename(out_path)
+    # 合并后的成品体积与视频轨体积不同，按落盘文件重新统计
+    try:
+        if os.path.isfile(out_path):
+            size = os.path.getsize(out_path)
+    except OSError:
+        pass
     _record_history({
         "task_id": task_id, "platform": platform, "url": url, "title": title_final.strip(),
         "author": author_final, "likes": int(likes or 0), "views": int(views or 0),
@@ -2558,6 +2580,7 @@ def _run_bili_tracks_download(emit, url, v_url, a_url, platform, cookie_file, co
                   "format": "DASH分轨", "skipped": False, "tag": tag, "cover": cover or ""})
     if task_key:
         _dl_set_status(task_key, "done")
+    return True
 
 
 def _xhs_items_from_resolved(resolved: list[dict]) -> tuple[list, list]:
@@ -2621,101 +2644,300 @@ def _bili_playlist_type(url: str) -> dict:
     return {"is_playlist": False, "playlist_type": "", "playlist_id": "", "url": s}
 
 
+# ---------- B 站官方 API 通道 ----------
+# 背景：B 站对机房/云服务器 IP 的视频页（www.bilibili.com/video/...）直接返回
+# HTTP 412 Precondition Failed，yt-dlp 必然失败；官方 api.bilibili.com 不受同样限制。
+# 因此 B 站单视频解析一律优先走官方 API，yt-dlp 只作最后兜底。
+_BILI_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+_BILI_BUVID = {"cookie": "", "ts": 0.0}
+_BILI_BUVID_LOCK = threading.Lock()
+_BILI_LAST_ERR = {"msg": ""}
+_BILI_BV_CACHE: dict = {}
+
+
+def _bili_buvid_cookie(force: bool = False) -> str:
+    """获取 buvid3/buvid4 设备指纹（官方 spi 接口），缓存 30 分钟。
+    缺少指纹时 B 站对 API 请求也可能回 412 / -352。"""
+    with _BILI_BUVID_LOCK:
+        now = time.time()
+        if not force and _BILI_BUVID["cookie"] and (now - _BILI_BUVID["ts"] < 1800):
+            return _BILI_BUVID["cookie"]
+        try:
+            import urllib.request as _ureq
+            req = _ureq.Request(
+                "https://api.bilibili.com/x/frontend/finger/spi",
+                headers={"User-Agent": _BILI_UA, "Referer": "https://www.bilibili.com/"})
+            with _ureq.urlopen(req, timeout=10) as resp:
+                d = json.loads(resp.read().decode("utf-8", "replace"))
+            data = d.get("data") or {}
+            b3 = str(data.get("b_3") or "").strip()
+            b4 = str(data.get("b_4") or "").strip()
+            if b3:
+                _BILI_BUVID["cookie"] = "buvid3=" + b3 + ("; buvid4=" + b4 if b4 else "")
+                _BILI_BUVID["ts"] = now
+        except Exception:  # noqa: BLE001
+            pass
+        return _BILI_BUVID["cookie"]
+
+
+def _bili_cookie_header(cookie_file: str) -> str:
+    """从 Netscape cookie 文件提取 bilibili 域 cookie（SESSDATA 等），供官方 API 使用。"""
+    if not cookie_file or not os.path.isfile(cookie_file):
+        return ""
+    try:
+        from http.cookiejar import MozillaCookieJar
+        jar = MozillaCookieJar()
+        jar.load(cookie_file, ignore_discard=True, ignore_expires=True)
+        out = []
+        for c in jar:
+            if "bilibili.com" not in (c.domain or "").lower():
+                continue
+            out.append("%s=%s" % (c.name, c.value))
+        return "; ".join(out)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _bili_headers(cookie_file: str = "") -> dict:
+    ck = _bili_buvid_cookie()
+    extra = _bili_cookie_header(cookie_file)
+    if extra:
+        ck = (ck + "; " + extra) if ck else extra
+    h = {
+        "User-Agent": _BILI_UA,
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    if ck:
+        h["Cookie"] = ck
+    return h
+
+
+def _bili_get_json(path: str, cookie_file: str = "", retry: bool = True):
+    """请求 B 站 API。遇到 412 先刷新 buvid 指纹重试一次，再失败才放弃。"""
+    import urllib.request as _ureq
+    import urllib.error as _uerr
+    url = path if path.startswith("http") else ("https://api.bilibili.com" + path)
+    try:
+        req = _ureq.Request(url, headers=_bili_headers(cookie_file))
+        with _ureq.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except _uerr.HTTPError as e:
+        _BILI_LAST_ERR["msg"] = "HTTP %s %s" % (e.code, getattr(e, "reason", "") or "")
+        if e.code == 412 and retry:
+            _bili_buvid_cookie(force=True)
+            return _bili_get_json(path, cookie_file, retry=False)
+        return None
+    except Exception as e:  # noqa: BLE001
+        _BILI_LAST_ERR["msg"] = "%s: %s" % (type(e).__name__, e)
+        return None
+
+
+def _bili_id_query(vid: str) -> str:
+    """BV 号 / av 号统一转成接口查询参数。"""
+    v = (vid or "").strip()
+    if re.match(r"^av\d+$", v, re.I):
+        return "aid=" + v[2:]
+    return "bvid=" + v
+
+
+def _bili_play_query(vid: str) -> str:
+    """playurl 接口专用：av 号必须用 avid=（用 aid= 会返回 -400）。"""
+    v = (vid or "").strip()
+    if re.match(r"^av\d+$", v, re.I):
+        return "avid=" + v[2:]
+    return "bvid=" + v
+
+
 def _bili_bvid_of(url: str) -> str | None:
-    m = re.search(r"(BV[0-9A-Za-z]+)", url, re.I)
-    return m.group(1) if m else None
+    """从 B 站链接取 BV/av 号；b23.tv 短链自动跟随跳转解析（结果按 URL 缓存）。"""
+    if not url:
+        return None
+    if url in _BILI_BV_CACHE:
+        return _BILI_BV_CACHE[url]
+    m = re.search(r"(BV[0-9A-Za-z]{10}|av\d+)", url, re.I)
+    if m:
+        _BILI_BV_CACHE[url] = m.group(1)
+        return m.group(1)
+    if "b23.tv" in url.lower():
+        final = ""
+        try:
+            import urllib.request as _ureq
+            import urllib.error as _uerr
+            req = _ureq.Request(url, headers={"User-Agent": _BILI_UA})
+            try:
+                with _ureq.urlopen(req, timeout=12) as resp:
+                    final = resp.geturl()
+            except _uerr.HTTPError as e:
+                # 跳转目标若被 412 拦截，HTTPError 仍带着最终 URL，可从中取 BV
+                final = getattr(e, "url", "") or ""
+            m = re.search(r"(BV[0-9A-Za-z]{10}|av\d+)", final or "", re.I)
+            if m:
+                _BILI_BV_CACHE[url] = m.group(1)
+                return m.group(1)
+        except Exception:  # noqa: BLE001
+            pass
+        return None  # 短链失败多为瞬时风控，不写缓存，下次可重试
+    _BILI_BV_CACHE[url] = None
+    return None
 
 
-def bili_api_meta(bvid: str) -> dict | None:
-    """B 站视频元数据 API（数据中心 IP 可直连，绕开 412 风控）。"""
+def _bili_page_of(url: str) -> int:
+    """取分 P 序号（?p=N），默认 1。"""
+    try:
+        import urllib.parse as _up
+        q = dict(_up.parse_qsl(_up.urlparse(url or "").query))
+        p = int(str(q.get("p") or "1"))
+        return p if p > 0 else 1
+    except Exception:  # noqa: BLE001
+        return 1
+
+
+def _bili_cid_of(meta: dict, page: int = 1):
+    """按分 P 序号取 cid；取不到则回落到首个分 P。"""
+    if not meta:
+        return None
+    pages = meta.get("pages") or []
+    if page > 1 and len(pages) >= page:
+        return (pages[page - 1] or {}).get("cid")
+    return meta.get("cid")
+
+
+def _bili_blocked_hint() -> str:
+    """B 站整条链路都失败时给出的可执行提示。"""
+    m = (_BILI_LAST_ERR.get("msg") or "").strip()
+    return ("B 站解析失败（%s）。B 站会对机房/云服务器 IP 的视频页直接返回 HTTP 412，"
+            "yt-dlp 因此拿不到页面。已自动尝试官方 API 通道仍失败，"
+            "请在「Cookie 管理」导入 B 站登录 Cookie（含 SESSDATA）后重试；"
+            "若仍失败，说明当前公网 IP 已被 B 站限制，需更换服务器 IP 或走代理。"
+            % (m or "未知原因"))
+
+
+def _bili_info_via_api(url: str, cookie_file: str = "", cookie_label: str = "",
+                       platform: str = "bilibili") -> dict | None:
+    """B 站单视频优先解析：官方 API 取元数据 + 全量 DASH 轨道。
+    返回与 download_info 一致的结构；完全失败返回 None 由调用方兜底。"""
+    bvid = _bili_bvid_of(url)
     if not bvid:
         return None
-    try:
-        import urllib.request as _ureq
-        api = "https://api.bilibili.com/x/web-interface/view?bvid=" + bvid
-        req = _ureq.Request(api, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://www.bilibili.com",
-        })
-        with _ureq.urlopen(req, timeout=15) as resp:
-            txt = resp.read().decode("utf-8", "replace")
-        d = json.loads(txt)
-        if d.get("code") not in (0, None):
-            return None
-        data = d.get("data") or {}
-        owner = data.get("owner") or {}
-        stat = data.get("stat") or {}
-        return {
-            "bvid": bvid, "aid": data.get("aid"), "cid": data.get("cid"),
-            "title": data.get("title") or "", "author": owner.get("name") or "",
-            "duration": int(data.get("duration") or 0),
-            "views": int(stat.get("view") or 0), "likes": int(stat.get("like") or 0),
-            "pic": data.get("pic") or "",
-        }
-    except Exception:  # noqa: BLE001
+    _BILI_LAST_ERR["msg"] = ""
+    meta = bili_api_meta(bvid, cookie_file)
+    if not meta or not meta.get("title"):
         return None
+    cid = _bili_cid_of(meta, _bili_page_of(url)) or meta.get("cid")
+    fmts = bili_api_formats(bvid, cid, cookie_file=cookie_file)
+    if not fmts:
+        fmts = bili_api_formats(bvid, cid, force=True, cookie_file=cookie_file)
+    video = (fmts or {}).get("video") or []
+    audio = (fmts or {}).get("audio") or []
+    if video or audio:
+        note = ("已通过 B 站官方 API 获取全部音视频轨（服务器 IP 直连视频页会被 412 风控，"
+                "此路径已绕开），可在下方逐轨精选后下载。")
+    else:
+        note = ("已获取视频信息，但直链获取失败（%s）。服务器 IP 可能被 B 站风控，"
+                "请在「Cookie 管理」导入 B 站登录 Cookie 后重试。"
+                % ((_BILI_LAST_ERR.get("msg") or "").strip() or "未知原因"))
+    return {
+        "ok": True, "platform": "bilibili", "cookie": cookie_label,
+        "title": meta["title"], "duration": meta["duration"],
+        "thumbnail": meta["pic"], "webpage_url": url,
+        "uploader": meta["author"], "extractor": "BiliBili",
+        "ext": "mp4", "video": video, "audio": audio, "muxed": [],
+        "count": len(video) + len(audio),
+        "likes": meta.get("likes") or 0, "views": meta.get("views") or 0,
+        "recommend": {}, "ffmpeg": bool(find_ffmpeg()),
+        "media_url": "", "media_unavailable": not (video or audio),
+        "note": note,
+    }
 
 
-def bili_api_durl(bvid: str, cid=None, qn: int = 64) -> str | None:
-    """B 站视频直链 API（playurl，单文件 flv/mp4），数据中心 IP 可直连。"""
+def _bili_collect_item(url: str, cookie_file: str = ""):
+    """批量解析用：B 站链接 → 采集条目（元数据全部走官方 API）。"""
+    bi = _bili_info_via_api(url, cookie_file, "", "bilibili")
+    if not (bi and bi.get("ok")):
+        return None
+    bv = _bili_bvid_of(url)
+    mu = bili_api_durl(bv, None, cookie_file=cookie_file) if bv else ""
+    return {
+        "id": bv or url, "title": bi["title"], "url": url,
+        "thumbnail": bi["thumbnail"], "duration": bi["duration"],
+        "uploader": bi["uploader"], "extractor": "BiliBili",
+        "platform": "bilibili", "views": bi.get("views") or 0,
+        "likes": bi.get("likes") or 0,
+        "media_url": mu or "", "meta_source": "bilibili_api",
+    }
+
+
+def bili_api_meta(bvid: str, cookie_file: str = "") -> dict | None:
+    """B 站视频元数据 API（机房 IP 可直连，绕开视频页 412 风控）。"""
     if not bvid:
         return None
-    try:
-        import urllib.request as _ureq
-        if not cid:
-            _m = bili_api_meta(bvid)
-            if not _m or not _m.get("cid"):
-                return None
-            cid = _m["cid"]
-        api = ("https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%s&qn=%d&fnval=1&fourk=1"
-               % (bvid, cid, int(qn)))
-        req = _ureq.Request(api, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://www.bilibili.com",
-        })
-        with _ureq.urlopen(req, timeout=15) as resp:
-            txt = resp.read().decode("utf-8", "replace")
-        d = json.loads(txt)
-        if d.get("code") not in (0, None):
+    d = _bili_get_json("/x/web-interface/view?" + _bili_id_query(bvid), cookie_file)
+    if not d:
+        return None
+    if d.get("code") not in (0, None):
+        _BILI_LAST_ERR["msg"] = "API code=%s %s" % (d.get("code"), d.get("message") or "")
+        return None
+    data = d.get("data") or {}
+    owner = data.get("owner") or {}
+    stat = data.get("stat") or {}
+    pages = []
+    for p in (data.get("pages") or []):
+        pages.append({"cid": p.get("cid"), "page": p.get("page"), "part": p.get("part") or ""})
+    return {
+        "bvid": data.get("bvid") or bvid, "aid": data.get("aid"), "cid": data.get("cid"),
+        "pages": pages,
+        "title": data.get("title") or "", "author": owner.get("name") or "",
+        "duration": int(data.get("duration") or 0),
+        "views": int(stat.get("view") or 0), "likes": int(stat.get("like") or 0),
+        "pic": data.get("pic") or "",
+    }
+
+
+def bili_api_durl(bvid: str, cid=None, qn: int = 64, cookie_file: str = "") -> str | None:
+    """B 站视频直链 API（playurl，单文件 flv/mp4），机房 IP 可直连。"""
+    if not bvid:
+        return None
+    if not cid:
+        _m = bili_api_meta(bvid, cookie_file)
+        if not _m or not _m.get("cid"):
             return None
-        data = d.get("data") or {}
-        durl = data.get("durl") or []
-        if durl:
-            return (durl[0].get("url") or "").strip() or None
-        dash = data.get("dash") or {}
-        vids = dash.get("video") or []
-        if vids:
-            return (vids[0].get("baseUrl") or vids[0].get("base_url") or "").strip() or None
+        cid = _m["cid"]
+    d = _bili_get_json("/x/player/playurl?%s&cid=%s&qn=%d&fnval=1&fourk=1"
+                       % (_bili_play_query(bvid), cid, int(qn)), cookie_file)
+    if not d or d.get("code") not in (0, None):
         return None
-    except Exception:  # noqa: BLE001
-        return None
+    data = d.get("data") or {}
+    durl = data.get("durl") or []
+    if durl:
+        return (durl[0].get("url") or "").strip() or None
+    dash = data.get("dash") or {}
+    vids = dash.get("video") or []
+    if vids:
+        return (vids[0].get("baseUrl") or vids[0].get("base_url") or "").strip() or None
+    return None
 
 
-def bili_api_formats(bvid: str, cid=None, force=False) -> dict | None:
+def bili_api_formats(bvid: str, cid=None, force=False, cookie_file: str = "") -> dict | None:
     """B 站 DASH 全轨格式枚举（playurl fnval=4048）：返回 video/audio 全部轨道（含直链）。
-    数据中心 IP 可直连，绕开视频页 412 风控。"""
+    机房 IP 可直连，绕开视频页 412 风控。"""
     if not bvid:
         return None
     key = (bvid, cid or 0)
-    if not force and key in _BILI_FMT_CACHE:
+    if not force and not cookie_file and key in _BILI_FMT_CACHE:
         return _BILI_FMT_CACHE[key]
     try:
-        import urllib.request as _ureq
         if not cid:
-            _m = bili_api_meta(bvid)
+            _m = bili_api_meta(bvid, cookie_file)
             if not _m or not _m.get("cid"):
                 return None
             cid = _m["cid"]
-        api = ("https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%s&qn=127&fnval=4048&fourk=1"
-               % (bvid, cid))
-        req = _ureq.Request(api, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://www.bilibili.com",
-        })
-        with _ureq.urlopen(req, timeout=20) as resp:
-            txt = resp.read().decode("utf-8", "replace")
-        d = json.loads(txt)
-        if d.get("code") not in (0, None):
+        d = _bili_get_json("/x/player/playurl?%s&cid=%s&qn=127&fnval=4048&fourk=1"
+                           % (_bili_play_query(bvid), cid), cookie_file)
+        if not d or d.get("code") not in (0, None):
             return None
         data = d.get("data") or {}
         dash = data.get("dash") or {}
@@ -2769,11 +2991,11 @@ def bili_api_formats(bvid: str, cid=None, force=False) -> dict | None:
         return None
 
 
-def _bili_fmt_url(bvid, cid, fmt_id):
-    """按 format_id 找直链；fmt_id 形如 '80' 或 '80+30280'。"""
+def _bili_fmt_url(bvid, cid, fmt_id, force=False, cookie_file=""):
+    """按 format_id 找直链；fmt_id 形如 '80' 或 '80+30280'。force=True 强制重新获取直链（防过期）。"""
     if not fmt_id:
         return None, None
-    fmts = bili_api_formats(bvid, cid)
+    fmts = bili_api_formats(bvid, cid, force=force, cookie_file=cookie_file)
     if not fmts:
         return None, None
     v_id = a_id = None
@@ -2858,7 +3080,7 @@ def batch_info(urls, platform="", expand_playlist=True):
     playlist_detected: list[dict] = []
     for u in other:
         plat, cookie_file, _ = _pick_cookie(u, platform)
-        is_bili = ("bilibili.com" in u) or (plat == "bilibili")
+        is_bili = ("bilibili.com" in u) or ("b23.tv" in u) or (plat == "bilibili")
         pinfo = _bili_playlist_type(u) if is_bili else {"is_playlist": False}
 
         _col = None
@@ -2968,19 +3190,11 @@ def batch_info(urls, platform="", expand_playlist=True):
                     })
                     notes.append("抖音视频解析失败，将在下载阶段通过浏览器通道重试。")
             else:
-                _bv = _bili_bvid_of(u) if is_bili else None
-                if _bv:
-                    _m = bili_api_meta(_bv)
-                    if _m and _m.get("title"):
-                        _mu = bili_api_durl(_bv, _m.get("cid"))
-                        items.append({
-                            "id": _bv, "title": _m["title"], "url": u,
-                            "thumbnail": _m["pic"], "duration": _m["duration"],
-                            "uploader": _m["author"], "extractor": "BiliBili",
-                            "platform": "bilibili", "views": _m["views"], "likes": _m["likes"],
-                            "media_url": _mu or "", "meta_source": "bilibili_api",
-                        })
-                        notes.append("B 站视频信息已通过官方 API 获取（绕开服务器 IP 风控）。")
+                if is_bili:
+                    _it = _bili_collect_item(u, cookie_file)
+                    if _it:
+                        items.append(_it)
+                        notes.append("B 站视频信息已通过官方 API 获取（绕开服务器 IP 风控 412）。")
                         continue
                 notes.append(f"无法解析（{err or '未知错误'}）：{u}")
             continue
@@ -4607,7 +4821,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(size))
-                self.send_header("Content-Disposition", "attachment")
+                from urllib.parse import quote as _q
+                self.send_header("Content-Disposition",
+                                 "attachment; filename*=UTF-8''" + _q(fname))
                 self.send_header("Accept-Ranges", "none")
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
@@ -4713,7 +4929,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": f"bad json: {e}"}, 400)
 
         if path == "/api/download":
-            return stream_download(self, body)
+            try:
+                return stream_download(self, body)
+            except Exception as _e:
+                import traceback as _tb
+                _tb.print_exc()
+                try:
+                    _sse_emit(self, "error", {"message": f"下载任务异常：{_e}"})
+                except Exception:
+                    pass
+                return
         if path == "/api/batch/download":
             return stream_batch_download(self, body)
 
